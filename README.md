@@ -61,19 +61,19 @@ Read (always available):
 | `get_account` | Current user and loaded organisation (SIREN, VAT regime, e-invoicing status). |
 | `list_organisations` | Organisations the account can access (accounting firms). |
 | `list_users` | Users of the organisation. |
-| `list_entries` | Documents (purchase/sales invoices, receipts, expense reports) with filters: text, type, status, dates, due dates, third party, category, tag, expense user, payment state, UI quick filters. |
+| `list_entries` | Documents (purchase/sales invoices, receipts, expense reports), most recently added first, with filters: text, type, status, document or due dates, named periods, third party, tag, expense user, payment state, UI quick filters. |
 | `get_entry` | Every field of a document (VAT, category, tags, approvals, alerts, duplicates, bank links). |
 | `get_entry_payment_information` | Payment details prepared for paying the supplier. |
 | `get_entry_provider_matches` | Third parties suggested for a document. |
 | `get_entry_transaction_suggestions` | Bank transactions suggested for reconciliation. |
-| `entry_stats` | Aggregates over filtered documents (`view=summary`) or the supplier payment dashboard (`view=payments`). |
+| `entry_stats` | Document counts per status group and month over filtered documents (`view=summary`), or the supplier payment dashboard (`view=payments`). |
 | `list_entry_filter_choices` | Valid values for the status, date period, quick filter, payment method… filters. |
 | `list_providers` / `get_provider` | Third parties (suppliers, customers, employees) with codes, defaults and balance. |
 | `list_categories` | Accounting categories. |
 | `list_tags` | Tags (analytic labels). |
 | `list_expense_users` | People who submit expense reports. |
 | `list_exports` / `get_export` | Accounting exports and their status. |
-| `get_export_lines` | Accounting lines of an export (journal, account, debit/credit) with totals, filterable by account prefix or journal. |
+| `get_export_lines` | Accounting lines of an export (journal, account, debit/credit) with totals, filterable by account prefix or journal, when iPaidThat provides them in JSON. |
 
 Write (`IPAIDTHAT_ACCESS=write`):
 
@@ -92,10 +92,16 @@ Every tool carries MCP annotations (`readOnlyHint`, `destructiveHint`, `idempote
 
 ## Limits and known gaps
 
-- **Scope: the "General API" v5** (documents, third parties, categories, tags, expense users, exports). The sales invoicing endpoints (`/inv/api/v5/…`: customers, invoices, quotes) are not covered yet.
-- **Filter values are not documented** in the public spec: `list_entry_filter_choices` reads them from the API at runtime and the server instructions tell the model not to guess them. The date-range parameters (`date_after` / `date_before`) follow the django-filter convention; if the API ignores them, `list_entries` detects out-of-range results and says so instead of returning silently wrong data.
-- No document upload and no file download (PDFs) yet.
-- Tested against the published spec and a mocked API; issues from real accounts are welcome.
+The read tools were checked against a real iPaidThat account (about 24,000 documents). What that showed:
+
+- **Sorting:** the API silently ignores unknown sort fields and returns the oldest documents first by default. `list_entries` therefore sorts by date added (`-creation_date`) unless told otherwise, and only accepts the sort fields that work (date added, due date, total, amount to pay, label). Sorting by document date is not available.
+- **Named periods:** iPaidThat's own `date_period` filter only applies the start of the period (`last_month` also returns this month's documents). `datePeriod` is therefore turned into explicit start and end dates, echoed as `dateRange` in the result.
+- **No category filter:** the API's `category` filter returns nothing even for categories in use, so it is not exposed.
+- **Statistics are counts:** `/entries/stats/` returns document counts per status group and month, not amounts; status groups overlap (use `TOTAL`).
+- **Export lines:** exports run from the iPaidThat UI (ACD, FEC…) return no JSON lines; their file link (`get_export` with `full=true`) opens with an iPaidThat login. Whether exports created through the API (`create_export`) return JSON lines has not been checked yet.
+- **Vendor errors:** a few filter values make iPaidThat answer HTTP 500 (e.g. `fFilter=f_has_anomaly`); the tool returns a retryable `upstream_error`.
+- **Write tools** follow the published spec but have not been exercised on real data yet.
+- **Scope:** the "General API" v5 only (documents, third parties, categories, tags, expense users, exports). The sales invoicing endpoints (`/inv/api/v5/…`: customers, invoices, quotes) are not covered, nor document upload or PDF download.
 
 ## Development
 

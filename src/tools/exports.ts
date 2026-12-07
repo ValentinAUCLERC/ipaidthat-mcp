@@ -92,11 +92,17 @@ export type ExportLine = {
 
 const MAX_LINES_PAGE = 200;
 
-/** The JSON endpoint is documented as `{data: line}`; accept a list in `data` or at the root. */
+const LINE_KEYS = ["seq", "journal", "general", "sens", "label"];
+
+/**
+ * The JSON endpoint is documented as `{data: line}`. Exports run from the iPaidThat UI
+ * answer `{data: {}}` (checked on a live account): no line at all.
+ */
 export function exportLines(payload: unknown): ExportLine[] {
   const data = payload && typeof payload === "object" && !Array.isArray(payload) ? (payload as { data?: unknown }).data : payload;
-  if (Array.isArray(data)) return data as ExportLine[];
-  if (data && typeof data === "object") return [data as ExportLine];
+  const isLine = (v: unknown) => !!v && typeof v === "object" && LINE_KEYS.some((k) => k in (v as object));
+  if (Array.isArray(data)) return data.filter(isLine) as ExportLine[];
+  if (isLine(data)) return [data as ExportLine];
   return [];
 }
 
@@ -133,7 +139,8 @@ export const exportTools = [
   defineTool({
     name: "get_export",
     title: "Get an accounting export",
-    description: "Get the status and settings of one accounting export. full=true adds the exported/failed ID lists and file links.",
+    description:
+      "Get the status and settings of one accounting export. full=true adds the file download links (accounting_file, accounting_bulk) and the exported/failed ID lists.",
     toolset: "exports",
     access: "read",
     input: {
@@ -150,7 +157,7 @@ export const exportTools = [
     name: "get_export_lines",
     title: "Read the accounting lines of an export",
     description:
-      "Read the accounting entries (journal, date, general account, third-party account, label, debit/credit, amount) of a finished export, with debit/credit totals. Filter by account prefix (e.g. \"401\" suppliers, \"6\" expenses) or journal; lines are paged.",
+      "Read the accounting lines (journal, date, general account, third-party account, label, debit/credit, amount) of a finished export, with debit/credit totals, when iPaidThat provides them in JSON (exports run from the UI usually do not: the tool then says so). Filter by account prefix (e.g. \"401\" suppliers, \"6\" expenses) or journal; lines are paged.",
     toolset: "exports",
     access: "read",
     input: {
@@ -172,6 +179,13 @@ export const exportTools = [
       for (const l of lines) {
         if (l.sens === "D") debit += amount(l);
         else if (l.sens === "C") credit += amount(l);
+      }
+      if (all.length === 0) {
+        return {
+          exportId: args.exportId,
+          totalLines: 0,
+          note: "iPaidThat returned no accounting lines in JSON for this export. Exports run from the iPaidThat UI (ACD, FEC…) only provide a file: get_export with full=true gives its download link (accounting_file, opens with an iPaidThat login).",
+        };
       }
       const page = args.page ?? 1;
       const pageSize = args.pageSize ?? 100;

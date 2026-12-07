@@ -119,72 +119,132 @@ describe("entries", () => {
         id: 7,
         date: "2026-11-03",
         label: "Facture EDF",
+        provider: { id: 12, name: "EDF", type: "provider" },
         provider_computed_name: "EDF",
+        currency: { id: 1, code: "EUR", name: "Euro", symbol: "€" },
         total: 120.5,
         type: "Debit",
-        status: "to_validate",
-        attachment: "https://files.test/7.pdf",
-        approvals: [],
-        vat: null,
+        status: "PAID",
+        status_group: "VALIDATED",
+        source_display: "Via tableau de bord",
+        can_validate: false,
       },
     ],
   };
 
-  it("maps filters and uses limit/offset paging", async () => {
+  it("maps filters, sorts by date added by default and uses limit/offset paging", async () => {
     const { client, calls } = await connect({}, () => page);
     const { data } = await call(client, "list_entries", {
       search: "edf",
       type: "Debit",
-      statusGroup: "todo",
+      statusGroup: "VALIDATED",
       provider: 12,
-      toPay: true,
+      toPay: false,
       dateFrom: "2026-11-01",
       dateTo: "2026-11-30",
       page: 3,
       pageSize: 20,
-      ordering: "-date",
     });
     const q = calls[0]!.url.searchParams;
     expect(calls[0]!.url.pathname).toBe("/api/v5/entries/");
     expect(Object.fromEntries(q)).toEqual({
       search: "edf",
       type: "Debit",
-      status_group: "todo",
+      status_group: "VALIDATED",
       provider: "12",
-      to_pay: "true",
+      to_pay: "false",
       date_after: "2026-11-01",
       date_before: "2026-11-30",
-      ordering: "-date",
+      ordering: "-creation_date",
       limit: "20",
       offset: "40",
     });
-    expect(data).toMatchObject({ page: 3, pageSize: 20, totalItems: 45, totalPages: 3, hasMore: true });
+    expect(data).toMatchObject({
+      page: 3,
+      pageSize: 20,
+      totalItems: 45,
+      totalPages: 3,
+      hasMore: true,
+      dateRange: { from: "2026-11-01", to: "2026-11-30" },
+    });
     expect(data.items[0]).toEqual({
       id: 7,
       date: "2026-11-03",
       label: "Facture EDF",
+      provider: 12,
       provider_computed_name: "EDF",
+      currency: "EUR",
       total: 120.5,
       type: "Debit",
-      status: "to_validate",
+      status: "PAID",
+      status_group: "VALIDATED",
     });
     expect(data.note).toBeUndefined();
+  });
+
+  it("rejects sort fields the API ignores", async () => {
+    const { client, calls } = await connect({}, () => page);
+    const res = await client.callTool({ name: "list_entries", arguments: { ordering: "-date" } });
+    expect(res.isError).toBe(true);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("turns datePeriod into explicit start and end dates", async () => {
+    const periods = { last_month: { text: "Le mois dernier", dates: ["2026-11-01", "2026-11-30"] } };
+    const { client, calls } = await connect({}, (url) =>
+      url.pathname.endsWith("/filter_choices_date_period/") ? periods : { ...page, results: [] },
+    );
+    const { data } = await call(client, "list_entries", { datePeriod: "last_month" });
+    const q = calls[1]!.url.searchParams;
+    expect(q.get("date_after")).toBe("2026-11-01");
+    expect(q.get("date_before")).toBe("2026-11-30");
+    expect(q.has("date_period")).toBe(false);
+    expect(data.dateRange).toEqual({ from: "2026-11-01", to: "2026-11-30" });
+    const bad = await call(client, "list_entries", { datePeriod: "next_week" });
+    expect(bad.isError).toBe(true);
+    expect(bad.data.error.message).toMatch(/last_month/);
   });
 
   it("warns when the API ignored a date range", async () => {
     const { client } = await connect({}, () => page);
     const { data } = await call(client, "list_entries", { dateFrom: "2026-12-01" });
-    expect(data.note).toMatch(/dateFrom\/dateTo/);
+    expect(data.note).toMatch(/document date/);
   });
 
-  it("entry_stats picks the endpoint from view and forwards the filters", async () => {
-    const { client, calls } = await connect({}, () => ({ total: 10 }));
-    await call(client, "entry_stats", { type: "Debit" });
+  it("entry_stats reshapes the monthly counts and forwards the filters", async () => {
+    const stats = {
+      TO_TREAT: { "2026-10": 2, "2026-11": 0, "1949-06": 1, total: 3 },
+      VALIDATED: { "2026-11": 5, "2026-10": 4, total: 9 },
+      TOTAL: { "2026-11": 5, "2026-10": 6, "1949-06": 1, total: 12 },
+    };
+    const { client, calls } = await connect({}, (url) =>
+      url.pathname.endsWith("/stats/") ? stats : { amount_to_pay_total: null, amount_to_pay_count: 0 },
+    );
+    const summary = await call(client, "entry_stats", { type: "Debit" });
+    expect(summary.data).toEqual({
+      unit: "number of documents",
+      totals: { TO_TREAT: 3, VALIDATED: 9, TOTAL: 12 },
+      byMonth: [
+        { month: "2026-11", VALIDATED: 5, TOTAL: 5 },
+        { month: "2026-10", TO_TREAT: 2, VALIDATED: 4, TOTAL: 6 },
+        { month: "1949-06", TO_TREAT: 1, TOTAL: 1 },
+      ],
+    });
     await call(client, "entry_stats", { view: "payments", toPay: true });
     expect(calls.map((c) => c.url.pathname)).toEqual(["/api/v5/entries/stats/", "/api/v5/entries/payment_dashboard_metrics/"]);
     expect(calls[0]!.url.searchParams.get("type")).toBe("Debit");
     expect(calls[1]!.url.searchParams.get("to_pay")).toBe("true");
     expect(calls[1]!.url.searchParams.has("view")).toBe(false);
+  });
+
+  it("entry_stats lists only the last 24 months without a date filter", async () => {
+    const months: Record<string, number> = { total: 30 };
+    for (let i = 0; i < 30; i++) months[`20${String(24 + Math.floor(i / 12)).padStart(2, "0")}-${String((i % 12) + 1).padStart(2, "0")}`] = 1;
+    const { client } = await connect({}, () => ({ TOTAL: months }));
+    const { data } = await call(client, "entry_stats");
+    expect(data.byMonth).toHaveLength(24);
+    expect(data.byMonth[0].month).toBe("2026-06");
+    expect(data.note).toMatch(/24 most recent of 30/);
   });
 
   it("fetches filter choices from the right endpoint", async () => {
@@ -306,6 +366,13 @@ describe("exports", () => {
     expect(suppliers.data.items.map((l: { seq: number }) => l.seq)).toEqual([3]);
     const paged = await call(client, "get_export_lines", { exportId: 5, page: 2, pageSize: 3 });
     expect(paged.data.items.map((l: { seq: number }) => l.seq)).toEqual([4]);
+  });
+
+  it("get_export_lines says when the export has no JSON lines", async () => {
+    const { client } = await connect({}, () => ({ data: {} }));
+    const { data } = await call(client, "get_export_lines", { exportId: 5 });
+    expect(data).toMatchObject({ exportId: 5, totalLines: 0 });
+    expect(data.note).toMatch(/accounting_file/);
   });
 
   it("get_export hides the long ID lists unless full=true", async () => {

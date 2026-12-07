@@ -32,10 +32,10 @@ export function selectTools(config: Pick<Config, "access" | "toolsets">): ToolDe
 }
 
 export const INSTRUCTIONS = `iPaidThat (French pre-accounting and invoicing platform), API v5.
-- "Entries" are documents: purchase invoices, receipts, expense reports and revenue documents. type Debit = expense, Credit = revenue. Amounts are in the organisation currency unless converted_total says otherwise.
-- IDs: find a third party with list_providers, a category with list_categories, a tag with list_tags, then filter list_entries with those IDs. Valid values for status, datePeriod, fFilter and paymentMethod come from list_entry_filter_choices: never guess them.
-- For totals use entry_stats (view=payments for amounts to pay) instead of paging through list_entries. Lists are paginated (page, pageSize ≤ 50, hasMore, totalItems).
-- Accounting entries (debit/credit lines) come from exports: list_exports / get_export_lines, or create_export (always a snapshot, harmless for the accountant).
+- "Entries" are documents: purchase and sales invoices, receipts, expense reports. type Debit = expense, Credit = revenue.
+- IDs: find a third party with list_providers, a tag with list_tags, a user with list_users, then filter list_entries with those IDs. fFilter values come from list_entry_filter_choices: never guess them.
+- list_entries returns the most recently added documents first; totalItems is the exact count. For named periods (last_month…) use datePeriod: the server turns it into exact start and end dates.
+- entry_stats gives document COUNTS per status and month, and the payment dashboard; it gives no amounts.
 - Tools that update, validate, pay, link or trash change real accounting data: use them only when the user explicitly asks.`;
 
 export function createServer(config: Config, client = new IPaidThatClient(config)): McpServer {

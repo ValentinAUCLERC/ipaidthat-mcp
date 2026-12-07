@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { IPaidThatClient, QueryValue } from "../client.js";
 import { boolQuery, compact, definedOnly, listPageWithRaw, type ListResult } from "../format.js";
-import { defineTool, id, isoDate, ordering, pagination, paymentMethod, relationId, search } from "./common.js";
+import { defineTool, id, isoDate, pagination, paymentMethod, providerType, relationId, search } from "./common.js";
 
 export const ENTRY_SUMMARY = [
   "id",
@@ -29,76 +29,101 @@ export const ENTRY_SUMMARY = [
   "alerts",
 ] as const;
 
+/** Status groups returned by /entries/filter_choices_status/ (checked on a live account). */
+export const STATUS_GROUPS = ["TO_TREAT", "TO_APPROVE", "TO_ASSOCIATE", "TO_PAY", "VALIDATED", "DELETED", "CANCELLED", "REJECTED"] as const;
+
+/**
+ * Sort fields the API really applies (checked on a live account). Unknown fields such as
+ * "date" are silently ignored by the API, which then returns the oldest documents first.
+ */
+export const ENTRY_ORDERINGS = [
+  "-creation_date",
+  "creation_date",
+  "-duedate",
+  "duedate",
+  "-total",
+  "total",
+  "-amount_to_pay",
+  "amount_to_pay",
+  "label",
+  "-label",
+] as const;
+
 /** Filters shared by list_entries and entry_stats. */
 export const entryFilters = {
   search,
-  type: z
-    .string()
-    .min(1)
-    .optional()
-    .describe('Entry type: "Debit" = expense / purchase, "Credit" = revenue / sale'),
-  statusGroup: z
-    .string()
-    .min(1)
-    .optional()
-    .describe("Status group (values: list_entry_filter_choices status)"),
+  type: z.enum(["Debit", "Credit"]).optional().describe("Debit = expense / purchase, Credit = revenue / sale"),
+  statusGroup: z.enum(STATUS_GROUPS).optional().describe("Status group"),
   status: z
     .string()
     .min(1)
     .optional()
-    .describe("Exact status (values: list_entry_filter_choices status)"),
+    .describe('Exact stored status, finer than statusGroup (e.g. "PAID", "VALIDATED", "TO_TREAT")'),
   datePeriod: z
     .string()
     .min(1)
     .optional()
-    .describe("Predefined date period (values: list_entry_filter_choices date_period)"),
+    .describe("Named document-date period: this_month, last_month, current_year, last_year, last_two_fiscal_years"),
   dateFrom: isoDate.optional().describe("Document date on or after (YYYY-MM-DD)"),
   dateTo: isoDate.optional().describe("Document date on or before (YYYY-MM-DD)"),
   dueFrom: isoDate.optional().describe("Due date on or after (YYYY-MM-DD)"),
   dueTo: isoDate.optional().describe("Due date on or before (YYYY-MM-DD)"),
   provider: relationId("Third party (list_providers)").optional(),
-  providerType: z
-    .string()
-    .min(1)
-    .optional()
-    .describe("Third-party kind (values: list_entry_filter_choices provider_type)"),
-  category: relationId("Category (list_categories)").optional(),
+  providerType: providerType.optional(),
   expenseUser: relationId("Expense-report user (list_expense_users)").optional(),
-  includedTag: z.string().min(1).optional().describe("With this tag ID (list_tags)"),
-  excludedTag: z.string().min(1).optional().describe("Without this tag ID (list_tags)"),
-  paymentMethod: z
-    .string()
-    .min(1)
-    .optional()
-    .describe("Payment method (values: list_entry_filter_choices payment_method)"),
+  includedTag: relationId("With this tag (list_tags)").optional(),
+  excludedTag: relationId("Without this tag (list_tags)").optional(),
+  paymentMethod: paymentMethod.optional(),
   toPay: z.boolean().optional().describe("Still to be paid (true) or not (false)"),
   markedAsToPay: z.boolean().optional().describe("Marked as to pay (true) or not (false)"),
   fFilter: z
     .string()
     .min(1)
     .optional()
-    .describe("UI quick filter (values: list_entry_filter_choices f_filter)"),
+    .describe(
+      "UI quick filter, e.g. f_purchase_invoice, f_sale_invoice, f_expense_note, f_past_due, f_not_fully_paid, f_no_cat, f_duplicate (all values: list_entry_filter_choices f_filter)",
+    ),
   associatedUser: relationId("Associated user (list_entry_filter_choices associated_user)").optional(),
   mentionedUser: relationId("Mentioned user (list_entry_filter_choices mentioned_user)").optional(),
 };
 
 type EntryFilterArgs = { [K in keyof typeof entryFilters]?: z.infer<(typeof entryFilters)[K]> };
 
-export function entryFilterQuery(args: EntryFilterArgs): Record<string, QueryValue> {
+export type DateRange = { from?: string; to?: string };
+
+/**
+ * iPaidThat's own `date_period` filter only applies the START of the period (last_month also
+ * returns this month's documents), so named periods are turned into explicit bounds read from
+ * the period choices endpoint. Explicit dateFrom/dateTo win over the period's bounds.
+ */
+export async function resolveDateRange(client: IPaidThatClient, args: EntryFilterArgs): Promise<DateRange> {
+  let from = args.dateFrom;
+  let to = args.dateTo;
+  if (args.datePeriod) {
+    const periods = (await client.get(FILTER_CHOICES.date_period)) as Record<string, { dates?: unknown }> | null;
+    const dates = periods?.[args.datePeriod]?.dates;
+    if (!Array.isArray(dates) || typeof dates[0] !== "string") {
+      throw new Error(`Unknown datePeriod "${args.datePeriod}". Valid values: ${Object.keys(periods ?? {}).join(", ")}.`);
+    }
+    from ??= dates[0];
+    to ??= typeof dates[1] === "string" ? dates[1] : undefined;
+  }
+  return { from, to };
+}
+
+export function entryFilterQuery(args: EntryFilterArgs, dates: DateRange = { from: args.dateFrom, to: args.dateTo }): Record<string, QueryValue> {
   return {
     search: args.search,
     type: args.type,
     status_group: args.statusGroup,
     stored_status: args.status,
-    date_period: args.datePeriod,
-    // django-filter range filters take <name>_after / <name>_before.
-    date_after: args.dateFrom,
-    date_before: args.dateTo,
+    // django-filter range filters take <name>_after / <name>_before (checked on a live account).
+    date_after: dates.from,
+    date_before: dates.to,
     duedate_after: args.dueFrom,
     duedate_before: args.dueTo,
     provider: args.provider,
     provider_type: args.providerType,
-    category: args.category,
     expense_user: args.expenseUser,
     included_tag: args.includedTag,
     excluded_tag: args.excludedTag,
@@ -111,11 +136,8 @@ export function entryFilterQuery(args: EntryFilterArgs): Record<string, QueryVal
   };
 }
 
-/**
- * The public API spec does not document the date range parameters. If the server ignored
- * them, the page would contain out-of-range entries: say so instead of returning wrong data.
- */
-export function checkDateRanges(result: ListResult, args: EntryFilterArgs, raw: unknown[]): ListResult {
+/** Safety net: if the API ever stops applying a date bound, say so instead of returning wrong data. */
+export function checkDateRanges(result: ListResult, dates: DateRange, due: DateRange, raw: unknown[]): ListResult {
   const out = (field: string, from?: string, to?: string) =>
     (from || to) &&
     raw.some((item) => {
@@ -125,25 +147,71 @@ export function checkDateRanges(result: ListResult, args: EntryFilterArgs, raw: 
       return (from !== undefined && day < from) || (to !== undefined && day > to);
     });
   const ignored = [
-    out("date", args.dateFrom, args.dateTo) ? "dateFrom/dateTo" : null,
-    out("duedate", args.dueFrom, args.dueTo) ? "dueFrom/dueTo" : null,
+    out("date", dates.from, dates.to) ? "document date" : null,
+    out("duedate", due.from, due.to) ? "due date" : null,
   ].filter(Boolean);
   if (ignored.length === 0) return result;
   return {
     ...result,
-    note: `Warning: the API returned entries outside the requested ${ignored.join(" and ")} range, so it did not apply that filter. Use datePeriod (list_entry_filter_choices filter=date_period) or filter the items yourself.`,
+    note: `Warning: the API returned entries outside the requested ${ignored.join(" and ")} range, so it did not apply that filter. Filter the items yourself.`,
   };
 }
 
+/** List payloads nest the third party and the currency: keep their ID and code only. */
+export function flattenEntry(item: unknown): unknown {
+  if (!item || typeof item !== "object") return item;
+  const out = { ...(item as Record<string, unknown>) };
+  const provider = out.provider;
+  if (provider && typeof provider === "object" && "id" in provider) out.provider = (provider as { id: unknown }).id;
+  const currency = out.currency;
+  if (currency && typeof currency === "object" && "code" in currency) out.currency = (currency as { code: unknown }).code;
+  return out;
+}
+
+const STATS_DEFAULT_MONTHS = 24;
+
+/**
+ * /entries/stats/ returns {GROUP: {"YYYY-MM": count, …, total: count}} with unsorted months.
+ * Turn it into totals per group plus rows per month, newest first.
+ */
+export function shapeStats(data: unknown, months: number | null): unknown {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return compact(data);
+  const groups = Object.entries(data as Record<string, unknown>).filter(
+    (e): e is [string, Record<string, unknown>] => !!e[1] && typeof e[1] === "object" && !Array.isArray(e[1]),
+  );
+  const totals: Record<string, unknown> = {};
+  const monthSet = new Set<string>();
+  for (const [group, values] of groups) {
+    totals[group] = values.total;
+    for (const k of Object.keys(values)) if (/^\d{4}-\d{2}$/.test(k)) monthSet.add(k);
+  }
+  const all = [...monthSet].sort().reverse();
+  const kept = months === null ? all : all.slice(0, months);
+  const byMonth = kept.map((month) => {
+    const row: Record<string, unknown> = { month };
+    for (const [group, values] of groups) {
+      const v = values[month];
+      if (typeof v === "number" && v !== 0) row[group] = v;
+    }
+    return row;
+  });
+  return {
+    unit: "number of documents",
+    totals,
+    byMonth,
+    ...(kept.length < all.length
+      ? { note: `Only the ${kept.length} most recent of ${all.length} months are listed; pass dateFrom/dateTo or datePeriod for other months. totals cover every month.` }
+      : {}),
+  };
+}
+
+/** Choice endpoints of the filters that are not fixed lists in the tool schema. */
 const FILTER_CHOICES = {
-  status: "/entries/filter_choices_status/",
-  date_period: "/entries/filter_choices_date_period/",
   f_filter: "/entries/filter_choices_f_filter/",
-  payment_method: "/entries/filter_choices_payment_method/",
-  provider_type: "/entries/filter_choices_provider_type/",
+  date_period: "/entries/filter_choices_date_period/",
+  status: "/entries/filter_choices_status/",
   associated_user: "/entries/filter_choices_associated_user/",
   expense_user: "/entries/filter_choices_expense_user/",
-  entry_type: "/entries/choices_entry_type/",
   mentioned_user: "/users/filter_choices_mentioned_users/",
 } as const;
 
@@ -170,16 +238,20 @@ async function listEntries(
   client: IPaidThatClient,
   args: EntryFilterArgs & { page?: number; pageSize?: number; full?: boolean; ordering?: string },
 ): Promise<ListResult> {
+  const dates = await resolveDateRange(client, args);
   // The raw items keep the dates even when the summary is cut: check the filters on them.
   const { result, raw } = await listPageWithRaw(
     client,
     "/entries/",
     args,
     ENTRY_SUMMARY,
-    { ...entryFilterQuery(args), ordering: args.ordering },
+    // Without an explicit order the API returns the OLDEST documents first.
+    { ...entryFilterQuery(args, dates), ordering: args.ordering ?? "-creation_date" },
     "offset",
   );
-  return checkDateRanges(result, args, raw);
+  const shaped = args.full ? result : { ...result, items: result.items.map(flattenEntry) };
+  const withRange = dates.from || dates.to ? { ...shaped, dateRange: dates } : shaped;
+  return checkDateRanges(withRange, dates, { from: args.dueFrom, to: args.dueTo }, raw);
 }
 
 export const entryTools = [
@@ -187,10 +259,17 @@ export const entryTools = [
     name: "list_entries",
     title: "List documents (entries)",
     description:
-      "List iPaidThat documents (\"entries\"): purchase and sales invoices, receipts and expense reports. Summary per entry: date, label, third party, number, type (Debit = expense, Credit = revenue), totals, amount to pay, due date, status, validation and payment flags. Filter by text, type, status, dates, third party, category, tag, expense user, payment state. Use list_entry_filter_choices to get valid values for status, datePeriod, fFilter, paymentMethod and providerType.",
+      "List iPaidThat documents (\"entries\"): purchase and sales invoices, receipts and expense reports. Summary per entry: date, label, third party (provider ID + provider_computed_name), type (Debit = expense, Credit = revenue), totals, currency, amount to pay, status, validation and payment flags. Filter by text, type, status, document or due dates, third party, tag, expense user, payment state, UI quick filter. Default order: most recently added first (the API cannot sort by document date). totalItems is the exact count of matching documents.",
     toolset: "entries",
     access: "read",
-    input: { ...entryFilters, ordering, ...pagination },
+    input: {
+      ...entryFilters,
+      ordering: z
+        .enum(ENTRY_ORDERINGS)
+        .optional()
+        .describe("Sort (default -creation_date = most recently added). Sorting by document date is not supported by the API."),
+      ...pagination,
+    },
     handler: (args, client) => listEntries(client, args),
   }),
 
@@ -240,7 +319,7 @@ export const entryTools = [
     name: "entry_stats",
     title: "Document statistics",
     description:
-      "Aggregates computed by iPaidThat over the documents matching the filters (same filters as list_entries). view=summary (default) gives the document statistics, view=payments the supplier payment dashboard (to pay, overdue, scheduled…). Prefer this to paging through list_entries for totals.",
+      "Counts computed by iPaidThat over the documents matching the filters (same filters as list_entries). view=summary (default): number of documents per status group (TO_TREAT, TO_ASSOCIATE, VALIDATED, DELETED…; groups overlap, so use TOTAL for the overall count) in total and per month, newest month first. view=payments: supplier payment dashboard (number of documents to pay, due soon, late, and the total amount to pay). Use it instead of paging through list_entries to count. Amount totals are not provided: sum list_entries items for those.",
     toolset: "entries",
     access: "read",
     input: {
@@ -248,8 +327,12 @@ export const entryTools = [
       ...entryFilters,
     },
     handler: async (args, client) => {
-      const path = args.view === "payments" ? "/entries/payment_dashboard_metrics/" : "/entries/stats/";
-      return compact(await client.get(path, entryFilterQuery(args)));
+      const dates = await resolveDateRange(client, args);
+      const query = entryFilterQuery(args, dates);
+      if (args.view === "payments") return compact(await client.get("/entries/payment_dashboard_metrics/", query));
+      const byDate = Boolean(dates.from || dates.to);
+      const stats = shapeStats(await client.get("/entries/stats/", query), byDate ? null : STATS_DEFAULT_MONTHS);
+      return byDate ? { dateRange: dates, ...(stats as object) } : stats;
     },
   }),
 
@@ -257,7 +340,7 @@ export const entryTools = [
     name: "list_entry_filter_choices",
     title: "Valid values of a document filter",
     description:
-      "Return the valid values of a list_entries filter, as offered by the iPaidThat UI: status (status/statusGroup), date_period (datePeriod), f_filter (fFilter), payment_method, provider_type, associated_user, expense_user, mentioned_user, entry_type.",
+      "Return the valid values of a list_entries filter as the iPaidThat UI offers them: f_filter (fFilter quick filters, about 40), date_period (datePeriod, with its dates), status (status groups), associated_user, expense_user, mentioned_user (user IDs and names).",
     toolset: "entries",
     access: "read",
     input: {
