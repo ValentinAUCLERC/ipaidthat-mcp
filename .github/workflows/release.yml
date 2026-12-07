@@ -20,8 +20,8 @@ jobs:
           node-version: 22
           cache: npm
           registry-url: https://registry.npmjs.org
-      # Trusted publishing needs npm >= 11.5
-      - run: npm install -g npm@latest
+      # Trusted publishing needs npm >= 11.5.1
+      - run: npm install -g npm@^11.15.0
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
@@ -31,12 +31,20 @@ jobs:
           [ "v${version}" = "${GITHUB_REF_NAME}" ] || { echo "Tag ${GITHUB_REF_NAME} != package.json v${version}"; exit 1; }
       - name: Pack
         run: npm pack
-      - name: Publish to npm
-        # OIDC trusted publishing when configured on npmjs.com; NPM_TOKEN secret as fallback.
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish ./ipaidthat-mcp-*.tgz --access public --provenance
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "${GITHUB_REF_NAME}" ipaidthat-mcp-*.tgz --title "${GITHUB_REF_NAME}" --generate-notes
+      - name: Publish to npm (trusted publishing, no token)
+        run: |
+          name="$(node -p 'require("./package.json").name')"
+          version="$(node -p 'require("./package.json").version')"
+          if ! npm view "${name}" name >/dev/null 2>&1; then
+            echo "::warning::${name} is not on npm yet and trusted publishing needs an existing package. Publish this release's tarball once by hand (npm publish https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/${name}-${version}.tgz), then run: npm trust github ${name} --repo ${GITHUB_REPOSITORY} --file release.yml --allow-publish"
+            exit 0
+          fi
+          if [ "$(npm view "${name}@${version}" version 2>/dev/null)" = "${version}" ]; then
+            echo "${name}@${version} is already on npm, nothing to publish."
+            exit 0
+          fi
+          npm publish "./${name}-${version}.tgz" --access public --provenance

@@ -107,7 +107,7 @@ npm run build
 IPAIDTHAT_REFRESH_TOKEN=… node dist/index.js   # stdio
 ```
 
-Releases: bump `version` in `package.json` **and** `SERVER_VERSION` in `src/server.ts` (a test checks they match), then push a `vX.Y.Z` tag. The release workflow publishes to npm with provenance and attaches the tarball to a GitHub release.
+Releases: bump `version` in `package.json` **and** `SERVER_VERSION` in `src/server.ts` (a test checks they match), then push a `vX.Y.Z` tag. The release workflow attaches the tarball to a GitHub release, then publishes it to npm through [trusted publishing](https://docs.npmjs.com/trusted-publishers) (OIDC, provenance, no token stored in the repo). It skips npm when that version is already published.
 
 ## License
 
