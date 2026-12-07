@@ -3,11 +3,21 @@ name: Release
 on:
   push:
     tags: ["v*.*.*"]
+  # Re-publish an existing tag (e.g. after fixing the npm trusted publisher), with THIS
+  # workflow file but the tag's code.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to publish, e.g. v0.1.1"
+        required: true
 
 permissions:
   contents: write
   # npm trusted publishing (OIDC) + provenance
   id-token: write
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
   release:
@@ -15,6 +25,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -28,7 +40,7 @@ jobs:
       - name: Check tag matches package.json
         run: |
           version="$(node -p 'require("./package.json").version')"
-          [ "v${version}" = "${GITHUB_REF_NAME}" ] || { echo "Tag ${GITHUB_REF_NAME} != package.json v${version}"; exit 1; }
+          [ "v${version}" = "${TAG}" ] || { echo "Tag ${TAG} != package.json v${version}"; exit 1; }
       - name: Pack
         run: npm pack
       - name: Publish GitHub release
@@ -36,14 +48,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         # Idempotent, so a re-run after fixing npm only retries the publish.
         run: |
-          gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1 \
-            || gh release create "${GITHUB_REF_NAME}" ipaidthat-mcp-*.tgz --title "${GITHUB_REF_NAME}" --generate-notes
+          gh release view "${TAG}" >/dev/null 2>&1 \
+            || gh release create "${TAG}" ipaidthat-mcp-*.tgz --title "${TAG}" --generate-notes
       - name: Publish to npm (trusted publishing, no token)
         run: |
           name="$(node -p 'require("./package.json").name')"
           version="$(node -p 'require("./package.json").version')"
           if ! npm view "${name}" name >/dev/null 2>&1; then
-            echo "::warning::${name} is not on npm yet and trusted publishing needs an existing package. Publish this release's tarball once by hand (npm publish https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/${name}-${version}.tgz), then run: npm trust github ${name} --repo ${GITHUB_REPOSITORY} --file release.yml --allow-publish"
+            echo "::warning::${name} is not on npm yet and trusted publishing needs an existing package. Publish this release's tarball once by hand (npm publish https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${name}-${version}.tgz), then add the trusted publisher on npmjs.com (repo ${GITHUB_REPOSITORY}, workflow release.yml)."
             exit 0
           fi
           if [ "$(npm view "${name}@${version}" version 2>/dev/null)" = "${version}" ]; then
