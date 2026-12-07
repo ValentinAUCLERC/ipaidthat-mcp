@@ -155,7 +155,7 @@ describe("entries", () => {
       to_pay: "false",
       date_after: "2026-11-01",
       date_before: "2026-11-30",
-      ordering: "-creation_date",
+      ordering: "-creation_date,-id",
       limit: "20",
       offset: "40",
     });

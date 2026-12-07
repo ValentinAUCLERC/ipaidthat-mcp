@@ -49,6 +49,7 @@ The server exchanges the refresh token for short-lived access tokens (`POST /api
 | `IPAIDTHAT_BASE_URL` | `https://app.ipaidthat.io` | Site root; the API is under `/api/v5`. |
 | `IPAIDTHAT_TIMEOUT_MS` | `30000` | Timeout of one HTTP request. |
 | `IPAIDTHAT_MAX_RESULT_CHARS` | `25000` | Max size of one tool result; lists are trimmed to fit and say so. |
+| `IPAIDTHAT_TIMEZONE` | `Europe/Paris` | Time zone of the organisation, for « date added » days and months. |
 
 **Security.** A refresh token carries the rights of the account that created it; iPaidThat offers no read-only scope at the time of writing. `IPAIDTHAT_ACCESS=read` is what keeps an assistant read-only, so create the token from an account with the least rights you need, store it as a secret, and revoke it in iPaidThat when you stop using it.
 
@@ -61,12 +62,13 @@ Read (always available):
 | `get_account` | Current user and loaded organisation (SIREN, VAT regime, e-invoicing status). |
 | `list_organisations` | Organisations the account can access (accounting firms). |
 | `list_users` | Users of the organisation. |
-| `list_entries` | Documents (purchase/sales invoices, receipts, expense reports), most recently added first, with filters: text, type, status, document or due dates, named periods, third party, tag, expense user, payment state, UI quick filters. |
+| `list_entries` | Documents (purchase/sales invoices, receipts, expense reports), most recently added first, with filters: text, type, status, document date, date added, due date, named periods, third party, tag, expense user, payment state, UI quick filters. |
 | `get_entry` | Every field of a document (VAT, category, tags, approvals, alerts, duplicates, bank links). |
 | `get_entry_payment_information` | Payment details prepared for paying the supplier. |
 | `get_entry_provider_matches` | Third parties suggested for a document. |
 | `get_entry_transaction_suggestions` | Bank transactions suggested for reconciliation. |
 | `entry_stats` | Document counts per status group and month over filtered documents (`view=summary`), or the supplier payment dashboard (`view=payments`). |
+| `entry_totals` | Amounts of every filtered document summed and grouped by third party (top suppliers), document month, month added, status or type, with each group's largest document. One call instead of paging. |
 | `list_entry_filter_choices` | Valid values for the status, date period, quick filter, payment method… filters. |
 | `list_providers` / `get_provider` | Third parties (suppliers, customers, employees) with codes, defaults and balance. |
 | `list_categories` | Accounting categories. |
@@ -94,9 +96,11 @@ Every tool carries MCP annotations (`readOnlyHint`, `destructiveHint`, `idempote
 
 The read tools were checked against a real iPaidThat account (about 24,000 documents). What that showed:
 
+- **Two dates:** `date` is the document (invoice) date, `creation_date` the date it was added to iPaidThat. They often differ (on the test account, November had 109 purchase invoices by document date and 144 by date added), so both have filters and the server instructions ask the model to say which one it used.
 - **Sorting:** the API silently ignores unknown sort fields and returns the oldest documents first by default. `list_entries` therefore sorts by date added (`-creation_date`) unless told otherwise, and only accepts the sort fields that work (date added, due date, total, amount to pay, label). Sorting by document date is not available.
 - **Named periods:** iPaidThat's own `date_period` filter only applies the start of the period (`last_month` also returns this month's documents). `datePeriod` is therefore turned into explicit start and end dates, echoed as `dateRange` in the result.
 - **No category filter:** the API's `category` filter returns nothing even for categories in use, so it is not exposed.
+- **Paging:** list pages are capped at 100 documents by the API, and offset paging needs a unique sort key (documents imported in the same second moved between pages with `-creation_date` alone), so the server always adds `-id` as a tie-breaker. `entry_totals` sums at most 2,000 documents by default (5,000 max) and says when the sum is partial.
 - **Statistics are counts:** `/entries/stats/` returns document counts per status group and month, not amounts; status groups overlap (use `TOTAL`).
 - **Export lines:** exports run from the iPaidThat UI (ACD, FEC…) return no JSON lines; their file link (`get_export` with `full=true`) opens with an iPaidThat login. Whether exports created through the API (`create_export`) return JSON lines has not been checked yet.
 - **Vendor errors:** a few filter values make iPaidThat answer HTTP 500 (e.g. `fFilter=f_has_anomaly`); the tool returns a retryable `upstream_error`.

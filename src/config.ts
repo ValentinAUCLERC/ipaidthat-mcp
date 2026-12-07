@@ -19,6 +19,8 @@ export type Config = {
   toolsets: ReadonlySet<Toolset>;
   /** Max characters of one tool result (lists are trimmed to fit). */
   maxResultChars: number;
+  /** Time zone of the organisation, for "date added" days and months (IANA name). */
+  timeZone: string;
 };
 
 export const DEFAULT_BASE_URL = "https://app.ipaidthat.io";
@@ -47,6 +49,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     throw new ConfigError(`IPAIDTHAT_BASE_URL is not a valid URL (got "${baseUrl}").`);
   }
 
+  const timeZone = (env.IPAIDTHAT_TIMEZONE ?? "Europe/Paris").trim();
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone });
+  } catch {
+    throw new ConfigError(`IPAIDTHAT_TIMEZONE "${timeZone}" is not a valid IANA time zone (e.g. Europe/Paris).`);
+  }
+
   return {
     refreshToken,
     baseUrl,
@@ -54,6 +63,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     access: access as AccessLevel,
     toolsets: parseToolsets(env.IPAIDTHAT_TOOLSETS),
     maxResultChars: positive(env, "IPAIDTHAT_MAX_RESULT_CHARS", 25_000),
+    timeZone,
   };
 }
 

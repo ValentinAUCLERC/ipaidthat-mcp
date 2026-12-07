@@ -9,13 +9,15 @@ import { entryTools } from "./tools/entries.js";
 import { exportTools } from "./tools/exports.js";
 import { providerTools } from "./tools/providers.js";
 import { referenceTools } from "./tools/reference.js";
+import { totalsTools } from "./tools/totals.js";
 
 export const SERVER_NAME = "ipaidthat-mcp";
-export const SERVER_VERSION = "0.1.0";
+export const SERVER_VERSION = "0.1.1";
 
 export const ALL_TOOLS: readonly ToolDefinition[] = [
   ...accountTools,
   ...entryTools,
+  ...totalsTools,
   ...providerTools,
   ...referenceTools,
   ...exportTools,
@@ -33,8 +35,10 @@ export function selectTools(config: Pick<Config, "access" | "toolsets">): ToolDe
 
 export const INSTRUCTIONS = `iPaidThat (French pre-accounting and invoicing platform), API v5.
 - "Entries" are documents: purchase and sales invoices, receipts, expense reports. type Debit = expense, Credit = revenue.
-- IDs: find a third party with list_providers, a tag with list_tags, a user with list_users, then filter list_entries with those IDs. fFilter values come from list_entry_filter_choices: never guess them.
-- list_entries returns the most recently added documents first; totalItems is the exact count. For named periods (last_month…) use datePeriod: the server turns it into exact start and end dates.
+- Two dates: "date" is the document (invoice) date, filtered with dateFrom/dateTo/datePeriod; "creation_date" is when the document was added to iPaidThat, filtered with addedFrom/addedTo. Questions about documents "received", "arrived" or "of the month" fit both: say which date you used, and when the counts differ give the other one too (entry_stats or entry_totals give it in one call).
+- Amounts by supplier, month or status (top suppliers, monthly spend): entry_totals, one call. Never page through list_entries to add amounts up.
+- IDs: find a third party with list_providers, a tag with list_tags, a user with list_users, then filter with those IDs. fFilter values come from list_entry_filter_choices: never guess them.
+- list_entries returns the most recently added documents first; totalItems is the exact count. Named periods (last_month…) go in datePeriod: the server turns them into exact start and end dates.
 - entry_stats gives document COUNTS per status and month, and the payment dashboard; it gives no amounts.
 - Tools that update, validate, pay, link or trash change real accounting data: use them only when the user explicitly asks.`;
 

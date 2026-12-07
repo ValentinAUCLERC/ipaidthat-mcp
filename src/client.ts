@@ -80,15 +80,18 @@ export class IPaidThatClient {
   private access: AccessToken | null = null;
   private refreshing: Promise<AccessToken> | null = null;
   private refreshToken: string;
+  /** Organisation time zone, used by tools for local days and months. */
+  readonly timeZone: string;
 
   constructor(
-    private readonly config: Pick<Config, "refreshToken" | "baseUrl" | "timeoutMs">,
+    private readonly config: Pick<Config, "refreshToken" | "baseUrl" | "timeoutMs"> & { timeZone?: string },
     private readonly fetchImpl: FetchLike = (input, init) => fetch(input, init),
     private readonly sleep: (ms: number) => Promise<void> = (ms) =>
       new Promise((resolve) => setTimeout(resolve, ms)),
     private readonly now: () => number = () => Date.now(),
   ) {
     this.refreshToken = config.refreshToken;
+    this.timeZone = config.timeZone ?? "Europe/Paris";
   }
 
   get<T = unknown>(path: string, query?: Record<string, QueryValue>): Promise<T> {

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { IPaidThatClient, QueryValue } from "../client.js";
+import { dayBoundary, localDay } from "../dates.js";
 import { boolQuery, compact, definedOnly, listPageWithRaw, type ListResult } from "../format.js";
 import { defineTool, id, isoDate, pagination, paymentMethod, providerType, relationId, search } from "./common.js";
 
@@ -68,6 +69,8 @@ export const entryFilters = {
   dateTo: isoDate.optional().describe("Document date on or before (YYYY-MM-DD)"),
   dueFrom: isoDate.optional().describe("Due date on or after (YYYY-MM-DD)"),
   dueTo: isoDate.optional().describe("Due date on or before (YYYY-MM-DD)"),
+  addedFrom: isoDate.optional().describe("Added to iPaidThat on or after this day (YYYY-MM-DD, organisation time zone)"),
+  addedTo: isoDate.optional().describe("Added to iPaidThat on or before this day (YYYY-MM-DD, organisation time zone)"),
   provider: relationId("Third party (list_providers)").optional(),
   providerType: providerType.optional(),
   expenseUser: relationId("Expense-report user (list_expense_users)").optional(),
@@ -111,7 +114,11 @@ export async function resolveDateRange(client: IPaidThatClient, args: EntryFilte
   return { from, to };
 }
 
-export function entryFilterQuery(args: EntryFilterArgs, dates: DateRange = { from: args.dateFrom, to: args.dateTo }): Record<string, QueryValue> {
+export function entryFilterQuery(
+  args: EntryFilterArgs,
+  dates: DateRange = { from: args.dateFrom, to: args.dateTo },
+  timeZone = "Europe/Paris",
+): Record<string, QueryValue> {
   return {
     search: args.search,
     type: args.type,
@@ -122,6 +129,9 @@ export function entryFilterQuery(args: EntryFilterArgs, dates: DateRange = { fro
     date_before: dates.to,
     duedate_after: args.dueFrom,
     duedate_before: args.dueTo,
+    // Date added (a date-time field): send whole local days with their offset.
+    created_after: args.addedFrom ? dayBoundary(args.addedFrom, timeZone, false) : undefined,
+    created_before: args.addedTo ? dayBoundary(args.addedTo, timeZone, true) : undefined,
     provider: args.provider,
     provider_type: args.providerType,
     expense_user: args.expenseUser,
@@ -137,18 +147,26 @@ export function entryFilterQuery(args: EntryFilterArgs, dates: DateRange = { fro
 }
 
 /** Safety net: if the API ever stops applying a date bound, say so instead of returning wrong data. */
-export function checkDateRanges(result: ListResult, dates: DateRange, due: DateRange, raw: unknown[]): ListResult {
-  const out = (field: string, from?: string, to?: string) =>
+export function checkDateRanges(
+  result: ListResult,
+  dates: DateRange,
+  due: DateRange,
+  raw: unknown[],
+  added: DateRange = {},
+  timeZone = "Europe/Paris",
+): ListResult {
+  const out = (field: string, from?: string, to?: string, toDay: (v: string) => string = (v) => v.slice(0, 10)) =>
     (from || to) &&
     raw.some((item) => {
       const v = (item as Record<string, unknown> | null)?.[field];
       if (typeof v !== "string") return false;
-      const day = v.slice(0, 10);
+      const day = toDay(v);
       return (from !== undefined && day < from) || (to !== undefined && day > to);
     });
   const ignored = [
     out("date", dates.from, dates.to) ? "document date" : null,
     out("duedate", due.from, due.to) ? "due date" : null,
+    out("creation_date", added.from, added.to, (v) => localDay(v, timeZone)) ? "date added" : null,
   ].filter(Boolean);
   if (ignored.length === 0) return result;
   return {
@@ -234,6 +252,14 @@ function unwrap(data: unknown): unknown {
   return compact(data);
 }
 
+/** Echo the effective date bounds so the model can quote them. */
+function rangeEcho(dates: DateRange, added: DateRange): { dateRange?: DateRange; addedRange?: DateRange } {
+  return {
+    ...(dates.from || dates.to ? { dateRange: dates } : {}),
+    ...(added.from || added.to ? { addedRange: added } : {}),
+  };
+}
+
 async function listEntries(
   client: IPaidThatClient,
   args: EntryFilterArgs & { page?: number; pageSize?: number; full?: boolean; ordering?: string },
@@ -245,13 +271,15 @@ async function listEntries(
     "/entries/",
     args,
     ENTRY_SUMMARY,
-    // Without an explicit order the API returns the OLDEST documents first.
-    { ...entryFilterQuery(args, dates), ordering: args.ordering ?? "-creation_date" },
+    // Without an explicit order the API returns the OLDEST documents first. "-id" breaks ties,
+    // otherwise documents sharing a sort value move between pages.
+    { ...entryFilterQuery(args, dates, client.timeZone), ordering: `${args.ordering ?? "-creation_date"},-id` },
     "offset",
   );
   const shaped = args.full ? result : { ...result, items: result.items.map(flattenEntry) };
-  const withRange = dates.from || dates.to ? { ...shaped, dateRange: dates } : shaped;
-  return checkDateRanges(withRange, dates, { from: args.dueFrom, to: args.dueTo }, raw);
+  const added = { from: args.addedFrom, to: args.addedTo };
+  const withRange = { ...shaped, ...rangeEcho(dates, added) };
+  return checkDateRanges(withRange, dates, { from: args.dueFrom, to: args.dueTo }, raw, added, client.timeZone);
 }
 
 export const entryTools = [
@@ -328,11 +356,11 @@ export const entryTools = [
     },
     handler: async (args, client) => {
       const dates = await resolveDateRange(client, args);
-      const query = entryFilterQuery(args, dates);
+      const query = entryFilterQuery(args, dates, client.timeZone);
       if (args.view === "payments") return compact(await client.get("/entries/payment_dashboard_metrics/", query));
-      const byDate = Boolean(dates.from || dates.to);
+      const byDate = Boolean(dates.from || dates.to || args.addedFrom || args.addedTo);
       const stats = shapeStats(await client.get("/entries/stats/", query), byDate ? null : STATS_DEFAULT_MONTHS);
-      return byDate ? { dateRange: dates, ...(stats as object) } : stats;
+      return { ...rangeEcho(dates, { from: args.addedFrom, to: args.addedTo }), ...(stats as object) };
     },
   }),
 
